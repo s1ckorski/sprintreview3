@@ -1,0 +1,42 @@
+// legacy/ReservationLegacy.kt  (LEGADO - con code smells)
+data class Reservation(val id:String, val userId:String, val roomId:String, val start:Long, val end:Long)
+
+object DbFake {
+    val reservations = mutableListOf<Reservation>()
+}
+
+class ReservationServiceLegacy {
+
+    // SMELL: nombre genérico, función gigante, valida+persiste+notifica, flag booleano, duplicación, manejo de errores pobre
+    fun doReserve(u:String, r:String, s:Long, e:Long, sendMail:Boolean): String {
+        // validaciones pobres y repetidas
+        if (s >= e) throw IllegalArgumentException("start >= end")
+        val duration = e - s
+        if (duration < 15*60_000 || duration > 3*60*60_000) throw IllegalArgumentException("invalid duration")
+
+        // duplicación de solapamientos
+        val overlaps = DbFake.reservations.any { it.roomId == r && it.start < e && s < it.end }
+        if (overlaps) throw IllegalArgumentException("overlapping")
+
+        // persistencia aquí mismo (mezcla de capas)
+        val res = Reservation(java.util.UUID.randomUUID().toString(), u, r, s, e)
+        DbFake.reservations.add(res)
+
+        // notificación controlada por flag (flag argument)
+        if (sendMail) {
+            try {
+                println("enviar mail a $u por reserva ${res.id}") // manejo de error pobre
+            } catch (ex: Exception) {
+                ex.printStackTrace()
+            }
+        } else {
+            println("no se envía mail")
+        }
+        return res.id
+    }
+
+    // SMELL: duplicación de validación (misma regla copiada)
+    fun checkOverlap(r:String, s:Long, e:Long): Boolean {
+        return DbFake.reservations.any { it.roomId == r && it.start < e && s < it.end }
+    }
+}
