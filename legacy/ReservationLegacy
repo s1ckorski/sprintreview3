@@ -1,5 +1,14 @@
-// legacy/ReservationLegacy.kt  (LEGADO - con code smells)
-data class Reservation(val id:String, val userId:String, val roomId:String, val start:Long, val end:Long)
+package legacy
+
+import domain.validation.ReservationValidator
+
+data class Reservation(
+    val id: String,
+    val userId: String,
+    val roomId: String,
+    val start: Long,
+    val end: Long
+)
 
 object DbFake {
     val reservations = mutableListOf<Reservation>()
@@ -7,36 +16,51 @@ object DbFake {
 
 class ReservationServiceLegacy {
 
-    // SMELL: nombre genérico, función gigante, valida+persiste+notifica, flag booleano, duplicación, manejo de errores pobre
-    fun doReserve(u:String, r:String, s:Long, e:Long, sendMail:Boolean): String {
-        // validaciones pobres y repetidas
-        if (s >= e) throw IllegalArgumentException("start >= end")
-        val duration = e - s
-        if (duration < 15*60_000 || duration > 3*60*60_000) throw IllegalArgumentException("invalid duration")
+    private val validator = ReservationValidator()
 
-        // duplicación de solapamientos
-        val overlaps = DbFake.reservations.any { it.roomId == r && it.start < e && s < it.end }
-        if (overlaps) throw IllegalArgumentException("overlapping")
-
-        // persistencia aquí mismo (mezcla de capas)
-        val res = Reservation(java.util.UUID.randomUUID().toString(), u, r, s, e)
-        DbFake.reservations.add(res)
-
-        // notificación controlada por flag (flag argument)
-        if (sendMail) {
-            try {
-                println("enviar mail a $u por reserva ${res.id}") // manejo de error pobre
-            } catch (ex: Exception) {
-                ex.printStackTrace()
-            }
-        } else {
-            println("no se envía mail")
-        }
+    // ✅ Nombre claro y una sola responsabilidad pública
+    fun createReservation(
+        userId: String,
+        roomId: String,
+        start: Long,
+        end: Long,
+        sendMail: Boolean
+    ): String {
+        validateInput(userId, roomId, start, end)
+        ensureNoOverlap(roomId, start, end)
+        val res = persist(userId, roomId, start, end)
+        if (sendMail) notifyUser(userId, res.id)
         return res.id
     }
 
-    // SMELL: duplicación de validación (misma regla copiada)
-    fun checkOverlap(r:String, s:Long, e:Long): Boolean {
-        return DbFake.reservations.any { it.roomId == r && it.start < e && s < it.end }
+    // --- Funciones privadas cortas y con nombres claros ---
+
+    private fun validateInput(userId: String, roomId: String, start: Long, end: Long) {
+        // Reutiliza el validador creado en el PR anterior (DRY)
+        validator.validate(Reservation("tmp", userId, roomId, start, end))
+    }
+
+    private fun ensureNoOverlap(roomId: String, start: Long, end: Long) {
+        val overlaps = DbFake.reservations.any {
+            it.roomId == roomId && it.start < end && start < it.end
+        }
+        require(!overlaps) { "overlapping" }
+    }
+
+    private fun persist(userId: String, roomId: String, start: Long, end: Long): Reservation {
+        val res = Reservation(
+            id = java.util.UUID.randomUUID().toString(),
+            userId = userId,
+            roomId = roomId,
+            start = start,
+            end = end
+        )
+        DbFake.reservations.add(res)
+        return res
+    }
+
+    private fun notifyUser(userId: String, reservationId: String) {
+        println("enviar mail a $userId por reserva $reservationId")
     }
 }
+
