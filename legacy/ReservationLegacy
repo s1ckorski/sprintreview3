@@ -1,5 +1,19 @@
-// legacy/ReservationLegacy.kt  (LEGADO - con code smells)
-data class Reservation(val id:String, val userId:String, val roomId:String, val start:Long, val end:Long)
+package legacy
+
+import domain.validation.ReservationValidator
+import domain.notification.Notifier
+import domain.notification.NoopNotifier
+import domain.logging.Logger
+import domain.logging.ConsoleLogger
+import domain.common.Result
+
+data class Reservation(
+    val id: String,
+    val userId: String,
+    val roomId: String,
+    val start: Long,
+    val end: Long
+)
 
 object DbFake {
     val reservations = mutableListOf<Reservation>()
@@ -7,36 +21,69 @@ object DbFake {
 
 class ReservationServiceLegacy {
 
-    // SMELL: nombre genérico, función gigante, valida+persiste+notifica, flag booleano, duplicación, manejo de errores pobre
-    fun doReserve(u:String, r:String, s:Long, e:Long, sendMail:Boolean): String {
-        // validaciones pobres y repetidas
-        if (s >= e) throw IllegalArgumentException("start >= end")
-        val duration = e - s
-        if (duration < 15*60_000 || duration > 3*60*60_000) throw IllegalArgumentException("invalid duration")
+    private val validator = ReservationValidator()
 
-        // duplicación de solapamientos
-        val overlaps = DbFake.reservations.any { it.roomId == r && it.start < e && s < it.end }
-        if (overlaps) throw IllegalArgumentException("overlapping")
+    /**
+     * Ahora devolvemos Result<String> en lugar de lanzar al consumidor.
+     * Además, log con contexto.
+     */
+    fun createReservation(
+        userId: String,
+        roomId: String,
+        start: Long,
+        end: Long,
+        notifier: Notifier = NoopNotifier(),
+        logger: Logger = ConsoleLogger()
+    ): Result<String> {
 
-        // persistencia aquí mismo (mezcla de capas)
-        val res = Reservation(java.util.UUID.randomUUID().toString(), u, r, s, e)
-        DbFake.reservations.add(res)
+        val ctx = mapOf(
+            "userId" to userId,
+            "roomId" to roomId,
+            "start" to start,
+            "end" to end
+        )
 
-        // notificación controlada por flag (flag argument)
-        if (sendMail) {
-            try {
-                println("enviar mail a $u por reserva ${res.id}") // manejo de error pobre
-            } catch (ex: Exception) {
-                ex.printStackTrace()
-            }
-        } else {
-            println("no se envía mail")
+        return try {
+            validateInput(userId, roomId, start, end)
+            ensureNoOverlap(roomId, start, end)
+
+            val res = persist(userId, roomId, start, end)
+
+            notifier.send(userId, res.id)
+            logger.info("reservation.created", ctx + ("reservationId" to res.id))
+
+            Result.Ok(res.id)
+        } catch (ex: IllegalArgumentException) {
+            logger.warn("reservation.validation_failed", ctx + ("reason" to (ex.message ?: "invalid")))
+            Result.Err(ex.message ?: "validation_error", ex)
+        } catch (ex: Exception) {
+            logger.error("reservation.failed", ctx, ex)
+            Result.Err("unexpected_error", ex)
         }
-        return res.id
     }
 
-    // SMELL: duplicación de validación (misma regla copiada)
-    fun checkOverlap(r:String, s:Long, e:Long): Boolean {
-        return DbFake.reservations.any { it.roomId == r && it.start < e && s < it.end }
+    // --- Helpers privados (cortos y con nombres claros) ---
+
+    private fun validateInput(userId: String, roomId: String, start: Long, end: Long) {
+        validator.validate(Reservation("tmp", userId, roomId, start, end))
+    }
+
+    private fun ensureNoOverlap(roomId: String, start: Long, end: Long) {
+        val overlaps = DbFake.reservations.any {
+            it.roomId == roomId && it.start < end && start < it.end
+        }
+        require(!overlaps) { "overlapping" }
+    }
+
+    private fun persist(userId: String, roomId: String, start: Long, end: Long): Reservation {
+        val res = Reservation(
+            id = java.util.UUID.randomUUID().toString(),
+            userId = userId,
+            roomId = roomId,
+            start = start,
+            end = end
+        )
+        DbFake.reservations.add(res)
+        return res
     }
 }
